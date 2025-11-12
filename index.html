@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-fullscreen" />
+  <meta name="mobile-web-app-capable" content="yes" />
+
+  <title>مشغل فيديو + VR</title>
+
+  <!-- أيقونات الواجهة -->
+  <link
+    rel="stylesheet"
+    href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
+  />
+
+  <style>
+    /* =============================
+       متغيرات عامة + تهيئة أساسية
+       ============================= */
+    :root {
+      --primary: #ff4757;
+      --primary-dark: #ff3838;
+      --secondary: #5f27cd;
+      --bg: #000;
+      --panel-bg: rgba(10, 12, 16, 0.95);
+      --glass: rgba(255, 255, 255, 0.08);
+      --glass-soft: rgba(255, 255, 255, 0.05);
+      --text: #fff;
+      --text-muted: #a0a0a0;
+      --border: rgba(255, 255, 255, 0.16);
+      --shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+      --radius: 14px;
+      --transition: 200ms cubic-bezier(0.4, 0, 0.2, 1);
+      --safe-area-top: env(safe-area-inset-top);
+      --safe-area-bottom: env(safe-area-inset-bottom);
+      --vr-gap: 0px; /* المسافة بين نصفي VR – يمكن تغييرها من JS */
+    }
+
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Cairo", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      position: fixed;
+    }
+
+    /* =============================
+       شاشة التحميل
+       ============================= */
+    #loading {
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(circle at top, #1b1b1b 0%, #050505 60%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      transition: opacity 0.4s;
+    }
+    #loading.hide {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .spinner {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      border: 5px solid rgba(255, 255, 255, 0.08);
+      border-top-color: var(--primary);
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .loading-text {
+      margin-top: 18px;
+      font-size: 1.1rem;
+      font-weight: 600;
+    }
+    .loading-progress {
+      margin-top: 10px;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    /* =============================
+       الحاوية الرئيسية
+       ============================= */
+    #app {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+    }
+
+    /* =============================
+       منطقة عرض الفيديو
+       ============================= */
+    #viewer {
+      position: absolute;
+      inset: 0;
+      background: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .video-surface {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* الوضع العادي: فيديو واحد فقط */
+    #video-normal {
+      display: flex;
+      padding: 0;
+    }
+
+    #video {
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+
+    /* وضع VR: فيديو مكرر في قسمين متجاورين */
+    #video-vr {
+      display: none;          /* يفعل في body.vr-mode */
+      gap: var(--vr-gap);
+      padding-inline: 4px;
+    }
+
+    .eye {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .eye video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+
+    /* عند تفعيل وضع VR */
+    body.vr-mode #video-normal {
+      display: none;
+    }
+    body.vr-mode #video-vr {
+      display: flex;
+    }
+
+    /* خط فاصل بين العينين ليكون واضح في النظارة */
+    body.vr-mode #viewer::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 2px;
+      background: rgba(255, 255, 255, 0.15);
+      pointer-events: none;
+    }
+
+    /* =============================
+       الشريط العلوي (الحالة)
+       ============================= */
+    #top-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      padding: calc(10px + var(--safe-area-top)) 14px 10px;
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0.9) 0%, transparent 100%);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 50;
+      pointer-events: none;
+    }
+    .status-badge {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--glass-soft);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+    }
+    .status-badge i {
+      font-size: 0.95rem;
+    }
+    .status-badge.vr-active {
+      background: linear-gradient(135deg, var(--secondary), #341f97);
+      border-color: transparent;
+    }
+    .network-info {
+      pointer-events: auto;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      background: var(--glass-soft);
+      padding: 6px 12px;
+      border-radius: 999px;
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* =============================
+       زر الإعدادات
+       ============================= */
+    #settings-btn {
+      position: fixed;
+      top: calc(12px + var(--safe-area-top));
+      left: 12px;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: none;
+      background: var(--glass-soft);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.1rem;
+      z-index: 60;
+      backdrop-filter: blur(10px);
+      cursor: pointer;
+      transition: transform var(--transition), box-shadow var(--transition), background var(--transition);
+    }
+    #settings-btn:active {
+      transform: scale(0.92);
+    }
+
+    /* =============================
+       شريط التحكم السفلي
+       ============================= */
+    #controls {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      padding: 14px 14px calc(14px + var(--safe-area-bottom));
+      background: linear-gradient(0deg, rgba(0, 0, 0, 0.95) 0%, transparent 100%);
+      z-index: 80;
+      transition: transform var(--transition);
+    }
+    #controls.hidden {
+      transform: translateY(100%);
+    }
+
+    .progress-container {
+      margin-bottom: 10px;
+    }
+    .progress-bar-wrapper {
+      width: 100%;
+      height: 6px;
+      background: var(--glass-soft);
+      border-radius: 3px;
+      position: relative;
+      cursor: pointer;
+      overflow: hidden;
+    }
+.progress-buffer {
+  position: absolute;
+  top: 0;
+  right: 0; /* مهم: من اليمين مثل الملف الأصلي */
+  height: 100%;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 3px;
+  transition: width 0.1s linear;
+}
+
+.progress-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--primary), var(--primary-dark));
+  border-radius: 3px;
+  transition: width 0.1s linear;
+  position: relative;
+}
+
+.progress-handle {
+  position: absolute;
+  right: -8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+    .time-display {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .controls-grid {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 10px;
+      align-items: center;
+      margin-top: 6px;
+    }
+    .controls-left,
+    .controls-center,
+    .controls-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .controls-center {
+      justify-content: center;
+    }
+    .controls-right {
+      justify-content: flex-end;
+    }
+
+    .btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: none;
+      background: var(--glass-soft);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+      cursor: pointer;
+      transition: transform var(--transition), background var(--transition), box-shadow var(--transition);
+      backdrop-filter: blur(8px);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+    }
+    .btn:active {
+      transform: scale(0.92);
+    }
+    .btn-play {
+      width: 52px;
+      height: 52px;
+      font-size: 1.2rem;
+      background: linear-gradient(135deg, var(--primary), var(--primary-dark));
+      box-shadow: 0 6px 18px rgba(255, 71, 87, 0.6);
+    }
+    .btn-vr {
+      background: linear-gradient(135deg, var(--secondary), #341f97);
+      box-shadow: 0 6px 18px rgba(95, 39, 205, 0.6);
+    }
+
+    /* =============================
+       لوحة الإعدادات الجانبية
+       ============================= */
+    #settings-panel {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      max-width: 430px;
+      height: 100%;
+      background: var(--panel-bg);
+      backdrop-filter: blur(26px);
+      z-index: 200;
+      transform: translateX(-100%);
+      transition: transform var(--transition);
+      padding: calc(20px + var(--safe-area-top)) 20px calc(20px + var(--safe-area-bottom));
+      overflow-y: auto;
+    }
+    #settings-panel.show {
+      transform: translateX(0);
+    }
+    #settings-panel::-webkit-scrollbar {
+      width: 6px;
+    }
+    #settings-panel::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 4px;
+    }
+
+    .settings-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    .settings-header h2 {
+      font-size: 1.4rem;
+      font-weight: 700;
+    }
+    .close-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: none;
+      background: var(--glass-soft);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .settings-section {
+      margin-bottom: 24px;
+    }
+    .section-title {
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 14px;
+    }
+    .setting-item {
+      margin-bottom: 18px;
+    }
+    .setting-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 0.95rem;
+    }
+    .setting-value {
+      color: var(--primary);
+      font-weight: 600;
+      min-width: 60px;
+      text-align: left;
+    }
+
+    .slider {
+      width: 100%;
+      height: 6px;
+      border-radius: 3px;
+      background: var(--glass-soft);
+      outline: none;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    .slider::-webkit-slider-thumb,
+    .slider::-moz-range-thumb {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--primary);
+      border: none;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(255, 71, 87, 0.5);
+      -webkit-appearance: none;
+      appearance: none;
+    }
+
+    .toggle-switch {
+      position: relative;
+      width: 50px;
+      height: 26px;
+    }
+    .toggle-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .toggle-slider {
+      position: absolute;
+      inset: 0;
+      background: var(--glass-soft);
+      border-radius: 26px;
+      cursor: pointer;
+      transition: background 0.25s;
+    }
+    .toggle-slider::before {
+      content: "";
+      position: absolute;
+      left: 3px;
+      bottom: 3px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 0.25s;
+    }
+    .toggle-switch input:checked + .toggle-slider {
+      background: var(--primary);
+    }
+    .toggle-switch input:checked + .toggle-slider::before {
+      transform: translateX(22px);
+    }
+
+    .btn-group {
+      display: flex;
+      gap: 10px;
+    }
+    .action-btn {
+      flex: 1;
+      padding: 11px;
+      border-radius: 9px;
+      border: none;
+      font-size: 0.9rem;
+      background: var(--glass-soft);
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: transform var(--transition), background var(--transition);
+    }
+    .action-btn.primary {
+      background: var(--primary);
+      color: #fff;
+    }
+    .action-btn:active {
+      transform: scale(0.96);
+    }
+
+    /* قائمة السرعة + نافذة الصوت */
+    .speed-menu,
+    .volume-popover {
+      position: absolute;
+      bottom: 80px;
+      right: 18px;
+      background: var(--panel-bg);
+      padding: 8px;
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(24px);
+      z-index: 150;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(10px);
+      transition: all var(--transition);
+      min-width: 140px;
+    }
+    .speed-menu.show,
+    .volume-popover.show {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+    .speed-option {
+      width: 100%;
+      padding: 8px 14px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      text-align: right;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      cursor: pointer;
+      transition: background var(--transition);
+    }
+    .speed-option:hover {
+      background: var(--glass-soft);
+    }
+    .speed-option.active {
+      background: var(--primary);
+      color: #fff;
+    }
+    .volume-slider-wrapper {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 150px;
+    }
+    .volume-slider-wrapper input[type="range"] {
+      flex: 1;
+    }
+
+    /* الإشعارات */
+    #notification {
+      position: fixed;
+      top: calc(70px + var(--safe-area-top));
+      left: 50%;
+      transform: translateX(-50%) translateY(-20px);
+      background: var(--panel-bg);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 0.9rem;
+      box-shadow: var(--shadow);
+      max-width: 90%;
+      text-align: center;
+      opacity: 0;
+      visibility: hidden;
+      transition: all var(--transition);
+      z-index: 300;
+    }
+    #notification.show {
+      opacity: 1;
+      visibility: visible;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* تجاوبية بسيطة */
+    @media (max-width: 768px) {
+      #settings-panel {
+        max-width: 100%;
+      }
+      .btn {
+        width: 42px;
+        height: 42px;
+      }
+      .btn-play {
+        width: 48px;
+        height: 48px;
+      }
+    }
+    @media (max-width: 480px) {
+      .btn {
+        width: 40px;
+        height: 40px;
+        font-size: 0.9rem;
+      }
+      .btn-play {
+        width: 46px;
+        height: 46px;
+      }
+      .progress-bar-wrapper {
+        height: 5px;
+      }
+      .setting-label {
+        font-size: 0.9rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- شاشة التحميل -->
+  <div id="loading">
+    <div class="spinner"></div>
+    <div class="loading-text">جاري تحميل المشغل...</div>
+    <div class="loading-progress" id="loading-progress">0%</div>
+  </div>
+
+  <!-- التطبيق الرئيسي -->
+  <div id="app">
+    <!-- منطقة عرض الفيديو -->
+    <div id="viewer">
+      <!-- وضع عادي: فيديو واحد -->
+      <div id="video-normal" class="video-surface">
+        <video
+          id="video"
+          crossorigin="anonymous"
+          playsinline
+          webkit-playsinline
+          preload="metadata"
+        ></video>
+      </div>
+
+      <!-- وضع VR: نفس الفيديو مكرر في قسمين متجاورين -->
+      <div id="video-vr" class="video-surface">
+        <div class="eye eye-left">
+          <video
+            id="video-left"
+            class="vr-video"
+            crossorigin="anonymous"
+            playsinline
+            webkit-playsinline
+            preload="metadata"
+          ></video>
+        </div>
+        <div class="eye eye-right">
+          <video
+            id="video-right"
+            class="vr-video"
+            crossorigin="anonymous"
+            playsinline
+            webkit-playsinline
+            preload="metadata"
+          ></video>
+        </div>
+      </div>
+    </div>
+
+    <!-- الشريط العلوي للحالة -->
+    <div id="top-bar">
+      <div class="status-badge" id="mode-badge">
+        <i class="fas fa-desktop"></i>
+        <span>عرض عادي</span>
+      </div>
+      <div class="network-info" id="network-info">
+        <i class="fas fa-wifi"></i>
+        <span id="network-speed">--</span>
+      </div>
+    </div>
+
+    <!-- زر الإعدادات -->
+    <button id="settings-btn" aria-label="الإعدادات">
+      <i class="fas fa-sliders-h"></i>
+    </button>
+
+    <!-- عناصر التحكم السفلية -->
+    <div id="controls">
+      <div class="progress-container">
+        <div class="progress-bar-wrapper" id="progress-wrapper">
+          <div class="progress-buffer" id="progress-buffer"></div>
+          <div class="progress-bar" id="progress-bar">
+            <div class="progress-handle"></div>
+          </div>
+        </div>
+        <div class="time-display">
+          <span id="current-time">00:00</span>
+          <span id="duration">00:00</span>
+        </div>
+      </div>
+
+      <div class="controls-grid">
+        <div class="controls-left">
+          <button class="btn" id="volume-btn" aria-label="الصوت">
+            <i class="fas fa-volume-up"></i>
+          </button>
+          <button class="btn" id="speed-btn" aria-label="السرعة">
+            <i class="fas fa-tachometer-alt"></i>
+          </button>
+        </div>
+
+        <div class="controls-center">
+          <button class="btn" id="backward-btn" aria-label="رجوع 10 ثواني">
+            <i class="fas fa-backward" style="transform: scaleX(-1)"></i>
+          </button>
+          <button class="btn btn-play" id="play-btn" aria-label="تشغيل">
+            <i class="fas fa-play"></i>
+          </button>
+          <button class="btn" id="forward-btn" aria-label="تقديم 10 ثواني">
+            <i class="fas fa-forward" style="transform: scaleX(-1)"></i>
+          </button>
+        </div>
+
+        <div class="controls-right">
+          <button class="btn btn-vr" id="vr-btn" aria-label="وضع VR">
+            <i class="fas fa-vr-cardboard"></i>
+          </button>
+          <button class="btn" id="fullscreen-btn" aria-label="ملء الشاشة">
+            <i class="fas fa-expand"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- لوحة الإعدادات -->
+    <aside id="settings-panel">
+      <div class="settings-header">
+        <h2>الإعدادات</h2>
+        <button class="close-btn" id="close-settings" aria-label="إغلاق">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+
+      <!-- إعدادات الفيديو -->
+      <section class="settings-section">
+        <h3 class="section-title">إعدادات الفيديو</h3>
+
+        <div class="setting-item">
+          <div class="setting-label">
+            <span>سرعة التشغيل</span>
+            <span class="setting-value" id="speed-value">1.0x</span>
+          </div>
+          <input
+            type="range"
+            class="slider"
+            id="speed-slider"
+            min="0.25"
+            max="2"
+            step="0.25"
+            value="1"
+          />
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label">
+            <span>مستوى الصوت</span>
+            <span class="setting-value" id="volume-value">70%</span>
+          </div>
+          <input
+            type="range"
+            class="slider"
+            id="volume-slider"
+            min="0"
+            max="100"
+            value="70"
+          />
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label">
+            <span>تكرار الفيديو</span>
+            <label class="toggle-switch">
+              <input type="checkbox" id="loop-toggle" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- إعدادات VR -->
+      <section class="settings-section">
+        <h3 class="section-title">إعدادات VR</h3>
+
+        <div class="setting-item">
+          <div class="setting-label">
+            <span>المسافة بين القسمين</span>
+            <span class="setting-value" id="separation-value">0px</span>
+          </div>
+          <input
+            type="range"
+            class="slider"
+            id="separation-slider"
+            min="0"
+            max="40"
+            value="0"
+          />
+        </div>
+      </section>
+
+      <!-- إعدادات الصورة الأساسية -->
+      <section class="settings-section">
+        <h3 class="section-title">الصورة</h3>
+
+        <div class="setting-item">
+          <div class="setting-label">
+            <span>السطوع</span>
+            <span class="setting-value" id="brightness-value">100%</span>
+          </div>
+          <input
+            type="range"
+            class="slider"
+            id="brightness-slider"
+            min="50"
+            max="150"
+            value="100"
+          />
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label">
+            <span>التباين</span>
+            <span class="setting-value" id="contrast-value">100%</span>
+          </div>
+          <input
+            type="range"
+            class="slider"
+            id="contrast-slider"
+            min="50"
+            max="150"
+            value="100"
+          />
+        </div>
+
+        <div class="setting-item">
+          <div class="setting-label">
+            <span>عكس الألوان</span>
+            <label class="toggle-switch">
+              <input type="checkbox" id="invert-toggle" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <div class="btn-group">
+          <button class="action-btn" id="reset-settings">
+            <i class="fas fa-undo"></i>
+            إعادة الضبط
+          </button>
+          <button class="action-btn primary" id="save-settings">
+            <i class="fas fa-save"></i>
+            حفظ الإعدادات
+          </button>
+        </div>
+      </section>
+    </aside>
+
+    <!-- قائمة السرعة -->
+    <div id="speed-menu" class="speed-menu">
+      <button class="speed-option" data-speed="0.5">0.5x</button>
+      <button class="speed-option" data-speed="0.75">0.75x</button>
+      <button class="speed-option active" data-speed="1">1x</button>
+      <button class="speed-option" data-speed="1.25">1.25x</button>
+      <button class="speed-option" data-speed="1.5">1.5x</button>
+      <button class="speed-option" data-speed="2">2x</button>
+    </div>
+
+    <!-- نافذة الصوت -->
+    <div id="volume-popover" class="volume-popover">
+      <div class="volume-slider-wrapper">
+        <i class="fas fa-volume-down"></i>
+        <input type="range" id="volume-popover-slider" min="0" max="100" value="70" />
+        <i class="fas fa-volume-up"></i>
+      </div>
+    </div>
+
+    <!-- الإشعار العلوي -->
+    <div id="notification"></div>
+  </div>
+  <script src="main.css/main.js"></script>
+  <!-- JavaScript سيكون في ملف منفصل (مثلاً main.js) لاحقًا -->
+</body>
+</html>
